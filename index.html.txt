@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Whisper Tiny Demo - Practice Speaking</title>
+<style>
+  body { font-family: Arial, sans-serif; text-align: center; margin: 20px; }
+  textarea { width: 80%; margin-top: 10px; }
+  #qrcode { margin-top: 20px; }
+  button, select { margin-top: 10px; padding: 10px 20px; font-size: 16px; }
+  audio { margin-top: 10px; }
+  #transcriptHistory { width: 80%; max-height: 200px; overflow-y: auto; margin-top: 10px; border: 1px solid #ccc; padding: 5px; text-align: left; background: #f9f9f9; }
+</style>
+</head>
+<body>
+
+<h1>Whisper Tiny Demo - Speak & Transcribe</h1>
+
+<label for="languageSelect">Choose Language:</label>
+<select id="languageSelect">
+  <option value="en">English</option>
+  <option value="vi">Vietnamese</option>
+</select>
+<br>
+<button id="startRecording">Start Recording</button>
+<button id="stopRecording" disabled>Stop Recording</button>
+<br>
+<audio id="audioPlayer" controls></audio>
+<br>
+<button id="transcribeBtn" disabled>Transcribe</button>
+
+<h2>Transcript:</h2>
+<textarea id="transcript" rows="10" readonly></textarea>
+
+<h3>Transcript History:</h3>
+<div id="transcriptHistory"></div>
+
+<h2>Access via QR Code:</h2>
+<canvas id="qrcode"></canvas>
+
+<script src="https://cdn.jsdelivr.net/npm/qrcode/build/qrcode.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/audiobuffer-to-wav"></script>
+
+<script type="module">
+import { initWhisper } from "https://cdn.jsdelivr.net/npm/@visher/whisper-webgpu/dist/whisper.min.js";
+
+const whisper = await initWhisper({
+  modelUrl: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.en.bin"
+});
+
+const languageSelect = document.getElementById("languageSelect");
+const startBtn = document.getElementById("startRecording");
+const stopBtn = document.getElementById("stopRecording");
+const audioPlayer = document.getElementById("audioPlayer");
+const transcribeBtn = document.getElementById("transcribeBtn");
+const transcriptArea = document.getElementById("transcript");
+const transcriptHistory = document.getElementById("transcriptHistory");
+const qrCanvas = document.getElementById("qrcode");
+
+let mediaRecorder;
+let audioChunks = [];
+
+// Convert WebM → WAV PCM 16-bit
+async function convertToWav(blob) {
+  const arrayBuffer = await blob.arrayBuffer();
+  const ctx = new AudioContext();
+  const audioBuf = await ctx.decodeAudioData(arrayBuffer);
+  const wav = audioBufferToWav(audioBuf);
+  return new Blob([wav], { type: "audio/wav" });
+}
+
+startBtn.addEventListener("click", async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+
+    mediaRecorder = new MediaRecorder(stream, { mimeType: "audio/webm" });
+    audioChunks = [];
+    transcriptArea.value = "";
+    transcribeBtn.disabled = true;
+
+    mediaRecorder.start();
+    startBtn.disabled = true;
+    stopBtn.disabled = false;
+
+    mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+
+    mediaRecorder.onstop = () => {
+      const audioBlob = new Blob(audioChunks, { type: "audio/webm" });
+      audioPlayer.src = URL.createObjectURL(audioBlob);
+      transcribeBtn.disabled = false;
+    };
+
+  } catch (err) {
+    alert("Microphone error: " + err.message);
+  }
+});
+
+stopBtn.addEventListener("click", () => {
+  mediaRecorder.stop();
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+});
+
+transcribeBtn.addEventListener("click", async () => {
+  if (!audioChunks.length) return;
+
+  transcriptArea.value = "Converting audio...";
+  const webmBlob = new Blob(audioChunks, { type: "audio/webm" });
+  const wavBlob = await convertToWav(webmBlob);
+  const arrayBuffer = await wavBlob.arrayBuffer();
+
+  const selectedLanguage = languageSelect.value;
+  transcriptArea.value = "Transcribing...";
+
+  try {
+    const result = await whisper.transcribe(arrayBuffer, {
+      language: selectedLanguage,
+      task: "transcribe",
+      progressCallback: p => transcriptArea.value = `Transcribing... ${Math.round(p*100)}%`
+    });
+
+    transcriptArea.value = result.text;
+
+    const time = new Date().toLocaleTimeString();
+    const item = document.createElement("div");
+    item.textContent = `[${time}] ${result.text}`;
+    transcriptHistory.prepend(item);
+
+    QRCode.toCanvas(qrCanvas, window.location.href, { width: 150 });
+
+  } catch (err) {
+    transcriptArea.value = "Error: " + err.message;
+  }
+});
+</script>
+</body>
+</html>
